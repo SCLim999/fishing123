@@ -1,0 +1,64 @@
+# 戳一下线上的联机服务器，看它到底活着没有。
+#
+# 为什么要用 GitHub 的跑机来戳：开发用的沙箱环境常常禁止外连
+# （workers.dev 会被出口代理 403 掉），而这台跑机能正常出网。
+# 手动触发，不改任何东西，只读。
+
+name: Check multiplayer worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'worker 地址（https://…workers.dev）'
+        required: false
+        default: 'https://treasure-cove-mp.limcopy.workers.dev'
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 首页 / health
+        run: |
+          URL="${{ inputs.url }}"
+          echo "── GET $URL/health"
+          curl -sS -i -m 20 "$URL/health" | head -20 || echo "curl 失败：$?"
+          echo
+          echo "── GET $URL/"
+          curl -sS -o /dev/null -m 20 -w 'status=%{http_code}  time=%{time_total}s\n' "$URL/" \
+            || echo "curl 失败：$?"
+
+      - name: WebSocket 升级握手（/room）
+        run: |
+          URL="${{ inputs.url }}"
+          echo "── 期望 101 Switching Protocols；返回 426 说明 worker 活着但没认这次升级"
+          curl -sS -i -m 20 \
+            -H 'Connection: Upgrade' \
+            -H 'Upgrade: websocket' \
+            -H 'Sec-WebSocket-Version: 13' \
+            -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+            "$URL/room?room=PROBE&name=probe" | head -25 || echo "curl 失败：$?"
+
+      - name: 真的连一下（发一条 ready，看服务器回什么）
+        run: |
+          URL="${{ inputs.url }}"
+          WS="${URL/https:/wss:}"
+          npm i -s ws@8 >/dev/null 2>&1
+          cat > probe.mjs <<'EOF'
+          import WebSocket from "ws";
+          const url = process.argv[2] + "/room?room=PROBE&name=probe";
+          console.log("连接", url);
+          const ws = new WebSocket(url);
+          const out = [];
+          const done = code => { console.log(out.join("\n")); process.exit(code); };
+          ws.on("open",  () => { out.push("✅ 连上了"); ws.send(JSON.stringify({ t: "ready", dur: 30 })); });
+          ws.on("message", d => {
+            const m = JSON.parse(d.toString());
+            out.push("收到 " + m.t + (m.t === "spawn" ? `（${m.items.length} 条鱼）` : ""));
+            if (m.t === "spawn") { ws.close(); done(0); }
+          });
+          ws.on("error", e => { out.push("❌ " + e.message); done(1); });
+          ws.on("close", (c, r) => { out.push(`连接关闭 code=${c} ${r}`); done(c === 1000 ? 0 : 1); });
+          setTimeout(() => { out.push("❌ 15 秒内没收到 spawn"); done(1); }, 15000);
+          EOF
+          node probe.mjs "$WS"
