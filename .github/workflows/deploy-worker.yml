@@ -62,6 +62,10 @@ jobs:
           echo "account_id=$ACCOUNT" >> "$GITHUB_OUTPUT"
 
       # 先空跑一遍：配置或代码有问题的话在这一步就报错，不会推上线
+      - name: 准备网页资源
+        working-directory: worker
+        run: sh prepare-assets.sh
+
       - name: 空跑检查
         working-directory: worker
         run: npx --yes wrangler@4 deploy --dry-run

@@ -335,10 +335,24 @@ squid: { name:"乌贼", score:240, pull:190, depth:[0.35,0.82],
 
 要加第三种语言：在 `I18N` 里加一份同样键名的表，再把 `btn-lang` 的两态切换改成轮换即可。
 
-## 部署（GitHub Pages）
+## 部署（两个地址，任选）
 
-已经开好了：Pages 的 Source 设为 `main` 分支 / `(root)`，
-推到 `main` 就会自动重新发布到上面那个链接，不需要任何 workflow。
+**GitHub Pages**：Pages 的 Source 设为 `main` 分支 / `(root)`，推到 `main` 就自动重新发布，
+不需要任何 workflow。
+
+**Cloudflare Worker（同一个地址既是网页也是联机服务器）**：`worker/wrangler.toml` 的
+`[assets]` 会把 `worker/public/`（部署前由 `sh worker/prepare-assets.sh` 从仓库根拷进去）
+一起传上去，所以
+
+```
+https://treasure-cove-mp.limcopy.workers.dev/        ← 打开就能玩
+https://treasure-cove-mp.limcopy.workers.dev/room    ← 联机 WebSocket（同一个域）
+https://treasure-cove-mp.limcopy.workers.dev/health  ← 一行文字，确认服务器活着
+```
+
+> **`github.io` 打不开的时候**：有些公司网和 ISP 会把 `github.io` 整个域 reset 掉
+> （它常被当成钓鱼托管域一起封），表现是网页压根加载不出来 `ERR_CONNECTION_RESET`。
+> 这跟游戏无关 —— 换上面那个 worker 地址，或者换手机流量。
 
 ## 音乐授权
 

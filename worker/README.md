@@ -9,6 +9,7 @@ Worker + Durable Object：一个房间就是一个 Durable Object 实例，同�
 npm install -g wrangler        # 或 npx wrangler
 cd worker
 wrangler login                 # 浏览器里授权你的 Cloudflare 账号
+sh prepare-assets.sh           # 把上一层的 index.html / assets 拷进 public/
 wrangler deploy
 ```
 
@@ -21,7 +22,15 @@ https://treasure-cove-mp.<你的子域>.workers.dev
 把它填进游戏开始画面的「联机服务器」输入框 —— **直接粘贴 `https://` 那一行就行**，
 游戏会自己换成 `wss://` 并补上 `/room`（裸域名也认）。填一次就记在浏览器里。
 
-想验证服务器活着，直接用浏览器打开那个地址，应该看到一行中文提示。
+**这个地址同时就是游戏本身**：`wrangler.toml` 里的 `[assets]` 让 worker 把 `public/`
+（`prepare-assets.sh` 从上一层拷进去的 `index.html` 和 `assets/`）也发出来，所以
+打开根地址就能玩，联机走同一个域的 `/room`。**一个链接发给朋友就够了**，
+网页托管被拦掉时（例如公司网／ISP 把 `github.io` 整个 reset 掉）这条路还在。
+
+`/health` 永远是那行纯文字，用来确认服务器活着 —— 静态资源没传上去时根地址也会退回这行。
+
+> 从 Cloudflare 后台粘 `bundled.js` 的那条路**只有联机、没有网页**（后台粘贴不带静态资源），
+> 想要「一个地址通吃」得用 `wrangler deploy` 或 GitHub Actions 那条路。
 
 > Cloudflare 网页后台（Workers & Pages 那一页）**只是用来看的** —— 请求数、日志、额度。
 > 部署得靠上面这两条命令，后台的「Create application」建不出这个 Worker：

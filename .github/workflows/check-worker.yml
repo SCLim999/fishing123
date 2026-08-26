@@ -24,9 +24,15 @@ jobs:
           echo "── GET $URL/health"
           curl -sS -i -m 20 "$URL/health" | head -20 || echo "curl 失败：$?"
           echo
-          echo "── GET $URL/"
-          curl -sS -o /dev/null -m 20 -w 'status=%{http_code}  time=%{time_total}s\n' "$URL/" \
+          echo "── GET $URL/  （应该是游戏网页本身）"
+          curl -sS -o page.html -m 30 -w 'status=%{http_code}  %{content_type}  %{size_download} bytes\n' "$URL/" \
             || echo "curl 失败：$?"
+          if grep -q "宝藏海湾" page.html && grep -q "<canvas" page.html; then
+            echo "✅ 首页就是游戏页面"
+          else
+            echo "⚠️ 首页不是游戏页面（还是那行纯文字？assets 没传上去？）"
+            head -c 300 page.html; echo
+          fi
 
       - name: WebSocket 升级握手（/room）
         run: |
