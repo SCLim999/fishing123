@@ -167,8 +167,11 @@ https://treasure-cove-mp.你的子域.workers.dev
 只要带房间码，对方点开就直接进房：
 
 ```
-https://sclim999.github.io/fishing123/?room=ABCD&name=Ann
+https://treasure-cove-mp.limcopy.workers.dev/?room=ABCD&name=Ann
 ```
+
+（这个地址的网页就是 worker 自己发的，所以网页和联机同域；用 GitHub Pages 那份也行：
+`https://sclim999.github.io/fishing123/?room=ABCD&name=Ann`）
 
 - `room=` **必须一样**，随便起，例如 `ABCD`
 - `name=` 各人不同，就是比分板上的昵称
@@ -177,7 +180,7 @@ https://sclim999.github.io/fishing123/?room=ABCD&name=Ann
 
 **做法 B：手填**
 
-打开 https://sclim999.github.io/fishing123/ → 填昵称、填同一个房间码 → 点 **联机开钓**
+打开 https://treasure-cove-mp.limcopy.workers.dev/ → 填昵称、填同一个房间码 → 点 **联机开钓**
 （服务器栏已经预填）。填过的地址和昵称都会记住。
 
 > 自己 fork 的话，把 `index.html` 里的 `DEFAULT_SERVER` 改成你 `wrangler deploy` 得到的地址
