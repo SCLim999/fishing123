@@ -85,11 +85,14 @@ Token 是写权限，别贴到聊天里或截图 —— 泄漏了就到 Cloudfla
 
 ## 邀请朋友
 
-链接里可以直接带上服务器和房间码，对方点开就进同一片海：
+worker 自己就发网页，所以一条链接就够了 —— 房间码带上，对方点开直接进同一片海：
 
 ```
-https://sclim999.github.io/fishing123/?server=wss://treasure-cove-mp.<子域>.workers.dev&room=ABCD
+https://treasure-cove-mp.<子域>.workers.dev/?room=ABCD&name=阿明
 ```
+
+（`&spec=1` 是观战。想用别处托管的页面也行，那就得把服务器写出来：
+`https://你的页面/?server=wss://treasure-cove-mp.<子域>.workers.dev&room=ABCD`）
 
 ## 本地开发 / 测试
 
@@ -103,6 +106,14 @@ node server/local.mjs                     # ws://localhost:8787
 
 `server/room.mjs` 是房间逻辑，线上的 Worker 和本地的 Node 服务器**共用同一份**，
 所以两边规则不会跑偏。
+
+### 线上体检
+
+开发环境常常连不上 `workers.dev`（出口代理会拦），这时候用仓库里的
+`.github/workflows/check-worker.yml`：Actions → **Check multiplayer worker** → Run workflow。
+它借 GitHub 的跑机去戳三样东西 —— `/health` 有没有回话、根地址发的是不是游戏页面、
+真开一个 WebSocket 看能不能收到 `welcome / start / spawn`。
+「玩家说连不上」时先跑它，一眼分清是服务器挂了还是对方的网络把这个域拦了。
 
 ## 费用
 
