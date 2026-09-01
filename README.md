@@ -3,7 +3,12 @@
 街机风格的钓鱼小游戏 —— **一个 click 就开始**，整个游戏就是一个 `index.html`，
 没有任何依赖、不用打包、离线也能玩。
 
-**▶️ 在线玩：https://sclim999.github.io/fishing123/**
+**▶️ 在线玩（推荐）：https://treasure-cove-mp.limcopy.workers.dev/**
+　　网页和联机服务器是同一个地址，发朋友一条链接就能一起钓：
+　　`https://treasure-cove-mp.limcopy.workers.dev/?room=ABCD&name=你的名字`
+
+备用：https://sclim999.github.io/fishing123/ —— 内容一样，但有些公司网和 ISP 会把
+`github.io` 整个域拦掉（表现为网页压根打不开、`ERR_CONNECTION_RESET`），那时候用上面那个。
 
 ## 玩法
 
