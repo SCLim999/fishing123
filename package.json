@@ -1,0 +1,11 @@
+{
+  "name": "treasure-cove",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Treasure Cove – Multiplayer Fishing Arcade Game",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "server": "node server/local.mjs"
+  }
+}
