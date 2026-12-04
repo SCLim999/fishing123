@@ -3,9 +3,6 @@ main = "index.js"
 compatibility_date = "2025-01-01"
 
 # worker 同时把游戏网页发出来：public/ 由 prepare-assets.sh 从上一层拷进来
-# （所以仓库里只有一份 index.html）。静态资源优先命中，/room 这种没有对应文件的
-# 路径才落到下面的 Worker 代码里 —— 一个地址既是网页也是联机服务器，
-# 网页托管被墙掉（例如 github.io 被公司网拦）时这条路还在。
 [assets]
 directory = "./public"
 
@@ -13,7 +10,15 @@ directory = "./public"
 name = "ROOMS"
 class_name = "FishingRoom"
 
+[[durable_objects.bindings]]
+name = "VAULT"
+class_name = "PlayerVault"
+
 # Durable Objects 在免费方案上需要 SQLite 存储后端
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["FishingRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["PlayerVault"]

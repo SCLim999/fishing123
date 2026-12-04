@@ -1,119 +1,90 @@
-/* 宝藏海湾 · 联机房间逻辑
+/* 宝藏海湾 · 联机房间逻辑 (v2)
  *
- * 只有纯逻辑，不碰任何运行时 API，所以同一份代码给两处用：
+ * 只有纯逻辑，不碰任何运行时 API，同一份代码给两处共用：
  *   - worker/index.js       Cloudflare Durable Object（线上）
  *   - server/local.mjs      Node + ws（本地开发和自动化测试）
  *
- * 分工：
- *   服务器管「世界」—— 出什么鱼、在哪、谁先钩到、分数、计时、FEVER。
- *   客户端管「手感」—— 鱼怎么游、钩子怎么动、画面怎么画。
- * 鱼的移动不走网络：出生时把 x / y / vx / life 一次发下去，两边各自按同样的
- * 参数推进，所以没有每帧同步，也就不会有抖动。真正需要仲裁的只有「这条鱼归谁」，
- * 那是一条 grab 消息，服务器先到先得。
+ * 复用 shared/catalog.mjs，保证物种、地图、倍率与客户端完全一致。
  */
+import {
+  GAME_TIME, DURATIONS, FEVER_MULT, OVER_HOLD, READY_LOCK_OVER,
+  MAX_ITEMS, MAX_CHAIN, MAX_WINCH, RAM_CD_SERVER, RAM_IMMUNE,
+  BASE_W, SEA_Y, FLOOR_Y, TOP, SPAN,
+  SPEED, KINDS, MAPS, SCENES,
+  feverAt, bonusCap, maxClock, timeBonus, clamp, estimateItemPos,
+} from "../shared/catalog.mjs";
 
-export const GAME_TIME  = 60;     // 默认局时；房间会用第一个点开始的人选的时长
-export const DURATIONS  = [30, 60, 120];
-export const FEVER_MULT = 1.5;
-// 局时可变，所以 FEVER 门槛和时间奖励上限都按比例算（和客户端同一套公式）
-export const feverAt  = dur => Math.min(20, Math.max(10, Math.round(dur * 0.33)));
-export const bonusCap = dur => Math.round(dur * 0.42);
-export const OVER_HOLD  = 8;      // 结算停留几秒后回到大厅
-// 天色由服务器定，一屋子人才看到同一片天（权重要和客户端 SCENES 一致）
-export const SCENE_W = { day:38, dusk:20, night:25, storm:17 };
+export { GAME_TIME, DURATIONS, FEVER_MULT, OVER_HOLD, feverAt, bonusCap, RAM_CD_SERVER as RAM_CD, RAM_IMMUNE };
 
-/* 地图：和客户端 index.html 里的 MAPS 一一对应（名字和画法在客户端，
-   服务器只需要「挑哪张」和「出鱼权重怎么乘」）。改了记得两边一起改。
-   联机时地图由服务器定，跟天色一样随 start / welcome 下发，全房间同一片海。 */
-export const MAP_W = { open:26, reef:22, trench:18, wreck:18, polar:16 };
-export const MAP_MUL = {
-  open:   {},
-  reef:   { clown:2.6, small:2.2, crab:1.8, jelly:1.5, puffer:1.6, angler:0.2, boss:0, shark:0.5 },
-  trench: { angler:3, squid:2.2, boss:1, clown:0.2, small:0.3, coin:0.6 },
-  wreck:  { coin:2.4, boot:2.2, mine:2, magnet:1.6, watch:1.6, bighook:1.6, turbo:1.6, boss:0.6 },
-  polar:  { big:1.8, sword:1.4, clown:0.2, crab:0.4, jelly:0.6 },
-};
-const MAX_ITEMS = 26;
-const MAX_CHAIN = 8;
-// 撞船：客户端自己也有一份冷却（略长），这里是防改客户端的那道
-export const RAM_CD     = 4.5;    // 同一个人隔多久才能再撞
-export const RAM_IMMUNE = 2;      // 同一个人挨完撞的无敌时间，免得被围殴
+export const MAX_FISHERS = 8;
+export const MAX_SPECS   = 16;
+export const RECONNECT_GRACE_MS = 15000;
 
-// 场地常量必须和客户端一致
-const W = 600, SEA_Y = 210, FLOOR_Y = 946, TOP = 250, SPAN = 666;
+export const SCENE_W = Object.fromEntries(Object.entries(SCENES).map(([k, v]) => [k, v.w]));
+export const MAP_W   = Object.fromEntries(Object.entries(MAPS).filter(([, v]) => v.w > 0).map(([k, v]) => [k, v.w]));
+export const MAP_MUL = Object.fromEntries(Object.entries(MAPS).map(([k, v]) => [k, v.mul || {}]));
 
-/* 出鱼表：必须和客户端 index.html 里的 KINDS 对得上（score / depth / w / move）。
-   客户端另外还有画法、命中框等纯表现字段，服务器不需要。 */
-export const SPEC = {
-  coin:   { score:10,   w:24, depth:[0.02,0.95], move:"coin"   },
-  clown:  { score:20,   w:12, depth:[0.02,0.30], move:"swim"   },
-  small:  { score:30,   w:13, depth:[0.05,0.40], move:"swim"   },
-  jelly:  { score:60,   w:9,  depth:[0.06,0.58], move:"drift"  },
-  medium: { score:80,   w:11, depth:[0.25,0.66], move:"swim"   },
-  puffer: { score:110,  w:8,  depth:[0.25,0.62], move:"swim"   },
-  crab:   { score:130,  w:5,  depth:[1,1],       move:"crawl"  },
-  big:    { score:150,  w:8,  depth:[0.50,0.90], move:"swim"   },
-  turtle: { score:200,  w:5,  depth:[0.20,0.62], move:"paddle" },
-  squid:  { score:240,  w:6,  depth:[0.35,0.82], move:"jet"    },
-  sword:  { score:320,  w:4,  depth:[0.45,0.85], move:"swim"   },
-  king:   { score:400,  w:3,  depth:[0.60,0.95], move:"swim"   },
-  chest:  { score:500,  w:0,  depth:[0.55,0.95], move:"rise"   },
-  angler: { score:650,  w:3,  depth:[0.74,0.98], move:"swim"   },
-  boss:   { score:1000, w:0,  depth:[0.86,0.99], move:"swim"   },
-  // 危险物：不给分、清连击，水雷还扣时间
-  boot:   { score:0,    w:7,  depth:[0.30,0.95], move:"coin", hazard:true },
-  mine:   { score:0,    w:6,  depth:[0.20,0.90], move:"coin", hazard:true, penalty:3 },
-  // 道具：效果在客户端生效；怀表要加时间，由服务器统一加
-  magnet: { score:0,    w:4,  depth:[0.15,0.80], move:"coin", power:true },
-  bighook:{ score:0,    w:4,  depth:[0.20,0.85], move:"coin", power:true },
-  watch:  { score:0,    w:4,  depth:[0.10,0.75], move:"coin", power:true, addTime:5 },
-  turbo:  { score:0,    w:4,  depth:[0.08,0.60], move:"coin", power:true },
-  // 墨囊：钓到的人把别人的视野糊住一会儿（只在联机出现，单人没有对手可泼）
-  ink:    { score:0,    w:5,  depth:[0.25,0.85], move:"coin", power:true, ink:true },
-};
-const SPEED = { coin:[12,28], swim:[24,64], drift:[6,14], paddle:[16,28],
-                jet:[26,46], crawl:[26,44], rise:[8,16] };
+// 联机出鱼表：排除 soloOnly（碎片、鲨鱼），其余（含鲸鱼/蝠鲼/海马/龙虾/海星及新增稀有物种）全部同步
+export const SPEC = Object.fromEntries(
+  Object.entries(KINDS)
+    .filter(([, v]) => !v.soloOnly)
+    .map(([k, v]) => [k, {
+      score: v.score,
+      w: v.onlineOnly ? (v.onlineW || 5) : v.w,
+      depth: v.depth,
+      move: v.move,
+      hw: v.hw,
+      hh: v.hh,
+      hazard: !!v.hazard,
+      penalty: v.penalty || 0,
+      power: !!v.power,
+      addTime: v.addTime || 0,
+      ink: v.power === "ink",
+      relic: !!v.relic,
+    }])
+);
+
 const POOL = Object.keys(SPEC).filter(k => SPEC[k].w > 0);
 const weightOf = (k, map) => {
-  const mul = MAP_MUL[map] || MAP_MUL.open;
-  return SPEC[k].w * (mul[k] != null ? mul[k] : 1);
+  const mp = MAPS[map] || MAPS.open;
+  const mul = mp.mul || {};
+  const add = (mp.add && mp.add[k]) || 0;
+  return SPEC[k].w * (mul[k] != null ? mul[k] : 1) + add;
 };
 
-function pickMap() {
-  const ids = Object.keys(MAP_W);
-  const total = ids.reduce((a, k) => a + MAP_W[k], 0);
+function pickWeighted(weightsMap, fallback) {
+  const ids = Object.keys(weightsMap);
+  const total = ids.reduce((a, k) => a + weightsMap[k], 0);
   let r = Math.random() * total;
-  for (const k of ids) { if ((r -= MAP_W[k]) <= 0) return k; }
-  return "open";
+  for (const k of ids) { if ((r -= weightsMap[k]) <= 0) return k; }
+  return fallback;
 }
 
-function pickScene() {
-  const ids = Object.keys(SCENE_W);
-  const total = ids.reduce((a, k) => a + SCENE_W[k], 0);
-  let r = Math.random() * total;
-  for (const k of ids) { if ((r -= SCENE_W[k]) <= 0) return k; }
-  return "day";
-}
-
-const timeBonus = score => score >= 400 ? 3 : score >= 150 ? 2 : score >= 60 ? 1 : 0;
-const rand  = (a, b) => a + Math.random() * (b - a);
-const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const rand = (a, b) => a + Math.random() * (b - a);
+const sanitizeName = (raw, fallback) => {
+  const clean = String(raw || "").replace(/[\x00-\x1f\x7f<>]/g, "").trim().slice(0, 12);
+  return clean || fallback;
+};
+const makeToken = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
 export class Room {
-  /** @param send  (clientId, msg) => void，只发给一个人
+  /** @param send  (clientId, msg) => void
    *  @param name  房间名，仅用于日志 */
   constructor(send, name = "") {
     this.sendTo = send;
     this.name   = name;
-    this.players = new Map();      // id -> {id, name, score, combo, hook}
-    this.items   = new Map();      // id -> {id, kind, x, y, vx, life, bornAt}
+    this.players = new Map();      // id -> player
+    this.items   = new Map();      // id -> item
     this.nextId  = 1;
     this.state   = "lobby";        // lobby | playing | over
-    this.roundTime = GAME_TIME;    // 本局时长（30 / 60 / 120）
-    this.scene = "day";            // 本局天色
-    this.map   = "open";           // 本局在哪片海
-    this.coop = false;             // 合作模式：全房间共用一个目标分
+    this.roundTime = GAME_TIME;
+    this.scene = "day";
+    this.map   = "open";
+    this.selectedMap = "auto";     // lobby 中房主可选 "auto" 或特定地图
+    this.mode  = "ffa";            // ffa | coop | team
+    this.coop  = false;
     this.target = 0;
+    this.hostId = null;
     this.timeLeft = GAME_TIME;
     this.fever = false;
     this.bonusGiven = 0;
@@ -122,81 +93,260 @@ export class Room {
     this.bossTimer  = 18;
     this.schoolTimer = 14;
     this.overAt = 0;
+    this.readyLockUntil = 0;
     this.hooksDirty = false;
   }
 
-  // ───────────────────────── 收发 ─────────────────────────
   broadcast(msg, except = null) {
-    for (const id of this.players.keys()) if (id !== except) this.sendTo(id, msg);
+    for (const [id, p] of this.players) {
+      if (id !== except && !p.disconnectedAt) this.sendTo(id, msg);
+    }
   }
 
-  playerList() {                   // 只列真正在钓的人
-    return [...this.players.values()]
-      .filter(p => !p.spec)
-      .map(p => ({ id: p.id, name: p.name, score: p.score }))
+  activeFishers() {
+    return [...this.players.values()].filter(p => !p.spec);
+  }
+
+  playerList() {
+    return this.activeFishers()
+      .map(p => ({
+        id: p.id, name: p.name, score: p.score,
+        team: p.team, ready: !!p.ready, level: p.level || 1, skin: p.skin || "classic",
+      }))
       .sort((a, b) => b.score - a.score);
+  }
+
+  teamScores() {
+    let red = 0, blue = 0;
+    for (const p of this.activeFishers()) {
+      if (p.team === "red") red += p.score;
+      else if (p.team === "blue") blue += p.score;
+    }
+    return { red, blue };
   }
 
   specCount() {
     let n = 0;
-    for (const p of this.players.values()) if (p.spec) n++;
+    for (const p of this.players.values()) if (p.spec && !p.disconnectedAt) n++;
     return n;
   }
 
   itemList() { return [...this.items.values()].map(this.wire); }
-  wire(it) { return { id: it.id, kind: it.kind, x: Math.round(it.x), y: Math.round(it.y),
-                      vx: Math.round(it.vx * 10) / 10, life: Math.round(it.life * 10) / 10 }; }
+  wire(it) {
+    return {
+      id: it.id, kind: it.kind, x: Math.round(it.x), y: Math.round(it.y),
+      vx: Math.round(it.vx * 10) / 10, life: Math.round(it.life * 10) / 10,
+    };
+  }
 
-  // ───────────────────────── 进出房间 ─────────────────────────
-  join(id, name, spec = false) {
-    const p = { id, name: (name || (spec ? "观众" : "船长")).slice(0, 12), score: 0, combo: 0,
-                spec: !!spec, hook: { x: W / 2, y: SEA_Y, st: "idle", n: 0, s: W / 2 } };
+  pickBalancedTeam() {
+    let r = 0, b = 0;
+    for (const p of this.activeFishers()) {
+      if (p.team === "red") r++;
+      else if (p.team === "blue") b++;
+    }
+    return r <= b ? "red" : "blue";
+  }
+
+  ensureHost() {
+    if (this.hostId != null) {
+      const cur = this.players.get(this.hostId);
+      if (cur && !cur.spec && !cur.disconnectedAt) return;
+    }
+    const first = [...this.players.values()].find(p => !p.spec && !p.disconnectedAt);
+    this.hostId = first ? first.id : null;
+  }
+
+  lobbyPayload() {
+    this.ensureHost();
+    return {
+      t: "lobby",
+      hostId: this.hostId,
+      dur: this.roundTime,
+      mode: this.mode,
+      coop: this.mode === "coop",
+      selectedMap: this.selectedMap,
+      players: this.playerList(),
+      specs: this.specCount(),
+    };
+  }
+
+  join(id, name, spec = false, opts = {}) {
+    const now = Date.now();
+    // 断线重连恢复
+    if (opts.token) {
+      for (const p of this.players.values()) {
+        if (p.token === opts.token && p.disconnectedAt && (now - p.disconnectedAt) <= RECONNECT_GRACE_MS) {
+          p.disconnectedAt = 0;
+          p.name = sanitizeName(name, p.name);
+          if (opts.level) p.level = clamp(+opts.level || 1, 1, 50);
+          if (opts.skin) p.skin = String(opts.skin).slice(0, 16);
+          this.ensureHost();
+          this.sendTo(p.id, {
+            t: "welcome", v: 2, you: p.id, token: p.token, reconnected: true,
+            state: this.state, time: Math.ceil(this.timeLeft),
+            fever: this.fever, dur: this.roundTime, scene: this.scene, map: this.map,
+            selectedMap: this.selectedMap, spec: p.spec, mode: this.mode,
+            coop: this.mode === "coop", target: this.target, hostId: this.hostId,
+            teams: this.teamScores(), players: this.playerList(),
+            items: this.itemList(), specs: this.specCount(),
+          });
+          this.broadcast({ t: "rejoined", id: p.id, name: p.name }, p.id);
+          return p;
+        }
+      }
+    }
+
+    const fishers = this.activeFishers().length;
+    const specs   = this.specCount();
+    if (!spec && fishers >= MAX_FISHERS) {
+      this.sendTo(id, { t: "error", code: "ROOM_FULL", msg: "Room is full" });
+      return null;
+    }
+    if (spec && specs >= MAX_SPECS) {
+      this.sendTo(id, { t: "error", code: "SPEC_FULL", msg: "Spectator limit reached" });
+      return null;
+    }
+
+    const cleanName = sanitizeName(name, spec ? "观众" : "船长");
+    const p = {
+      id,
+      name: cleanName,
+      score: 0,
+      combo: 0,
+      spec: !!spec,
+      team: spec ? null : this.pickBalancedTeam(),
+      ready: false,
+      level: clamp(+opts.level || 1, 1, 50),
+      skin: String(opts.skin || "classic").slice(0, 16),
+      token: makeToken(),
+      disconnectedAt: 0,
+      castChain: 0,
+      lastHookAt: now,
+      rates: {},
+      hook: { x: BASE_W / 2, y: SEA_Y, st: "idle", n: 0, s: BASE_W / 2 },
+    };
     this.players.set(id, p);
-    this.sendTo(id, { t: "welcome", you: id, state: this.state, time: Math.ceil(this.timeLeft),
-                      fever: this.fever, dur: this.roundTime, scene: this.scene, map: this.map, spec: p.spec,
-                      coop: this.coop, target: this.target,
-                      players: this.playerList(), items: this.itemList(), specs: this.specCount() });
-    this.broadcast({ t: "joined", p: { id: p.id, name: p.name, score: 0, spec: p.spec },
-                     specs: this.specCount() }, id);
+    this.ensureHost();
+
+    this.sendTo(id, {
+      t: "welcome", v: 2, you: id, token: p.token,
+      state: this.state, time: Math.ceil(this.timeLeft),
+      fever: this.fever, dur: this.roundTime, scene: this.scene, map: this.map,
+      selectedMap: this.selectedMap, spec: p.spec, mode: this.mode,
+      coop: this.mode === "coop", target: this.target, hostId: this.hostId,
+      teams: this.teamScores(), players: this.playerList(),
+      items: this.itemList(), specs: this.specCount(),
+    });
+    this.broadcast({
+      t: "joined",
+      p: { id: p.id, name: p.name, score: 0, spec: p.spec, team: p.team, ready: p.ready, level: p.level, skin: p.skin },
+      hostId: this.hostId,
+      specs: this.specCount(),
+    }, id);
     return p;
   }
 
-  leave(id) {
-    if (!this.players.delete(id)) return;
-    this.broadcast({ t: "left", id, specs: this.specCount() });
-    if (!this.players.size) this.reset("lobby");   // 房间空了就收拾干净
+  leave(id, immediate = false) {
+    const p = this.players.get(id);
+    if (!p) return;
+    if (!immediate && !p.spec && this.state === "playing") {
+      // 对局中保留短暂断线保护窗口，等待重连
+      p.disconnectedAt = Date.now();
+      this.ensureHost();
+      return;
+    }
+    this.players.delete(id);
+    this.ensureHost();
+    this.broadcast({ t: "left", id, hostId: this.hostId, specs: this.specCount() });
+    if (!this.players.size) this.reset("lobby");
   }
 
-  get empty() { return this.players.size === 0; }
+  get empty() {
+    for (const p of this.players.values()) if (!p.disconnectedAt) return false;
+    return this.players.size === 0;
+  }
 
-  // ───────────────────────── 客户端消息 ─────────────────────────
+  checkRate(p, key, windowMs, maxCount) {
+    const now = Date.now();
+    let bucket = p.rates[key];
+    if (!bucket || now - bucket.start >= windowMs) {
+      bucket = { start: now, count: 0 };
+      p.rates[key] = bucket;
+    }
+    bucket.count++;
+    return bucket.count <= maxCount;
+  }
+
   message(id, msg) {
     const p = this.players.get(id);
     if (!p || !msg || typeof msg.t !== "string") return;
 
-    switch (msg.t) {
-      case "ready":                                  // 谁先点谁定这一局的时长和模式
-        if (this.state !== "playing") this.startRound(+msg.dur, !!msg.coop);
-        break;
+    const now = Date.now();
 
-      case "emote": {                                // 快捷表情：转发一下就好
-        const now = Date.now();
-        if (now - (p.lastEmote || 0) < 700) return;   // 简单限流，别刷屏
+    switch (msg.t) {
+      case "lobby_cfg": {
+        if (p.spec || id !== this.hostId || this.state === "playing") return;
+        if (!this.checkRate(p, "cfg", 1000, 10)) return;
+        if (DURATIONS.includes(+msg.dur)) this.roundTime = +msg.dur;
+        if (msg.mode === "ffa" || msg.mode === "coop" || msg.mode === "team") {
+          this.mode = msg.mode;
+          this.coop = msg.mode === "coop";
+        }
+        if (typeof msg.map === "string") {
+          this.selectedMap = (msg.map === "auto" || (MAPS[msg.map] && MAPS[msg.map].w > 0)) ? msg.map : "auto";
+        }
+        this.broadcast(this.lobbyPayload());
+        break;
+      }
+
+      case "team": {
+        if (p.spec || this.state === "playing") return;
+        if (!this.checkRate(p, "team", 1000, 8)) return;
+        if (msg.team === "red" || msg.team === "blue") {
+          p.team = msg.team;
+          this.broadcast(this.lobbyPayload());
+        }
+        break;
+      }
+
+      case "ready": {
+        if (p.spec) return; // 观众无权开局
+        if (!this.checkRate(p, "ready", 500, 2)) return;
+        if (this.state === "over" && now < this.readyLockUntil) return;
+        if (this.state === "playing") return;
+
+        if (msg.lobby) {
+          p.ready = msg.ready !== false;
+          this.broadcast(this.lobbyPayload());
+          const fishers = this.activeFishers().filter(x => !x.disconnectedAt);
+          const allReady = fishers.length > 0 && fishers.every(x => x.ready);
+          if ((msg.launch && id === this.hostId) || allReady) {
+            const m = msg.mode || (msg.coop ? "coop" : this.mode);
+            this.startRound(+msg.dur || this.roundTime, !!msg.coop, m, msg.map || this.selectedMap);
+          }
+          break;
+        }
+        // 兼容 v1 客户端及 check-worker 探针：直接发 ready 立即开局
+        const mode = msg.mode || (msg.coop ? "coop" : "ffa");
+        this.startRound(+msg.dur, !!msg.coop, mode, msg.map);
+        break;
+      }
+
+      case "emote": {
+        if (now - (p.lastEmote || 0) < 700) return;
         p.lastEmote = now;
-        const e = Math.max(0, Math.min(5, +msg.e || 0));
+        const e = Math.max(0, Math.min(5, Math.floor(+msg.e || 0)));
         this.broadcast({ t: "emote", by: id, e });
         break;
       }
 
-      /* 撞船：效果全在客户端（拽偏钩子 + 收线变慢，不碰分数），
-         服务器只做两件事 —— 确认「谁撞了谁」，以及卡住连撞。
-         冷却分两头算：撞的人别刷屏，挨撞的人也别被一屋子人围着轮。 */
       case "ram": {
         if (this.state !== "playing" || p.spec) return;
         const tgt = this.players.get(+msg.id);
-        if (!tgt || tgt.id === id || tgt.spec) return;
-        const now = Date.now();
-        if (now - (p.lastRam || 0) < RAM_CD * 1000) return;
+        if (!tgt || tgt.id === id || tgt.spec || tgt.disconnectedAt) return;
+        if (this.mode === "team" && p.team && p.team === tgt.team) return; // 团队战禁友伤
+        if (now - (p.lastRam || 0) < RAM_CD_SERVER * 1000) return;
         if (now - (tgt.lastRammed || 0) < RAM_IMMUNE * 1000) return;
         p.lastRam = now;
         tgt.lastRammed = now;
@@ -204,87 +354,131 @@ export class Room {
         break;
       }
 
-      case "hook": {                                 // 只是给别人看的，不参与判定
-        if (p.spec) return;                          // 观众没有钩子
+      case "hook": {
+        if (p.spec) return;
+        if (!this.checkRate(p, "hook", 1000, 25)) return;
         const h = p.hook;
-        h.x  = clamp(+msg.x || 0, 0, W);
+        const prevSt = h.st;
+        h.x  = clamp(+msg.x || 0, 0, BASE_W);
         h.y  = clamp(+msg.y || 0, 0, FLOOR_Y);
         h.st = msg.st === "down" || msg.st === "up" ? msg.st : "idle";
-        h.n  = clamp(+msg.n || 0, 0, MAX_CHAIN);
-        // s = 船位。钩子的 x 是钓点，船另在一处，别人要两个都拿到才画得对
-        h.s  = Number.isFinite(+msg.s) ? clamp(+msg.s, 0, W) : h.x;
+        h.n  = clamp(+msg.n || 0, 0, MAX_CHAIN + MAX_WINCH);
+        h.s  = Number.isFinite(+msg.s) ? clamp(+msg.s, 0, BASE_W) : h.x;
+        if (prevSt === "idle" && h.st !== "idle") p.castChain = 0;
+        p.lastHookAt = now;
         this.hooksDirty = true;
         break;
       }
 
-      case "grab": {                                 // 先到先得，抢同一条鱼只能有一个赢
+      case "grab": {
         if (this.state !== "playing" || p.spec) return;
+        if (!this.checkRate(p, "grab", 1000, 20)) return;
         const it = this.items.get(+msg.id);
-        if (!it) return;                             // 已经被别人钓走或过期了
-        this.items.delete(it.id);
-        /* 爆点用钓到的人上报的位置：服务器只存出生参数，不跟踪鱼游到哪了，
-           it.x/it.y 是出生点（在画面外），拿它当爆点会炸空。 */
-        const bx = Number.isFinite(+msg.x) ? clamp(+msg.x, 0, W) : it.x;
-        const by = Number.isFinite(+msg.y) ? clamp(+msg.y, SEA_Y, FLOOR_Y) : it.y;
+        if (!it) return;
+
+        // 合法性校验：必须下钩状态、未超串钩上限、目标处于钩子合理触及范围内
+        const hookActive = p.hook.st === "up" || p.hook.st === "down" || (now - p.lastHookAt) < 400;
+        if (!hookActive) return;
+        if (p.castChain >= MAX_CHAIN + MAX_WINCH) return;
+
         const spec = SPEC[it.kind];
-        if (spec.power) {                            // 道具：不计分、不算连击
+        if (!spec) return;
+        const elapsed = (now - it.bornAt) / 1000;
+        const est = estimateItemPos(it, elapsed, BASE_W);
+        const reachX = (spec.hw || 30) * 2.65 + 95;
+        const reachY = (spec.hh || 30) * 2.65 + 150;
+        if (Math.abs(p.hook.x - est.x) > est.tolX + reachX || Math.abs(p.hook.y - est.y) > est.tolY + reachY) {
+          return;
+        }
+
+        this.items.delete(it.id);
+        p.castChain++;
+
+        // 爆点必须接近估算坐标，防止恶意跨全屏引爆
+        let bx = Number.isFinite(+msg.x) ? clamp(+msg.x, 0, BASE_W) : est.x;
+        let by = Number.isFinite(+msg.y) ? clamp(+msg.y, SEA_Y, FLOOR_Y) : est.y;
+        if (Math.abs(bx - est.x) > est.tolX + 60 || Math.abs(by - est.y) > est.tolY + 60) {
+          bx = est.x;
+          by = est.y;
+        }
+
+        const cap = maxClock(this.roundTime);
+        if (spec.power) {
           let add = 0;
-          if (spec.addTime) {                        // 怀表：时间由服务器加，客户端只读结果
+          if (spec.addTime) {
             add = spec.addTime;
-            this.timeLeft = Math.min(99, this.timeLeft + add);
+            this.timeLeft = Math.min(cap, this.timeLeft + add);
           }
-          this.broadcast({ t: "grabbed", id: it.id, by: id, kind: it.kind, gained: 0,
-                           score: p.score, combo: p.combo, bonus: add,
-                           x: Math.round(bx), y: Math.round(by),
-                           time: Math.ceil(this.timeLeft) });
+          this.broadcast({
+            t: "grabbed", id: it.id, by: id, kind: it.kind, gained: 0,
+            score: p.score, combo: p.combo, bonus: add,
+            teams: this.teamScores(),
+            x: Math.round(bx), y: Math.round(by), time: Math.ceil(this.timeLeft),
+          });
           break;
         }
-        if (spec.hazard) {                           // 水雷 / 破靴子
+        if (spec.hazard) {
           p.combo = 0;
           if (spec.penalty) this.timeLeft = Math.max(0.1, this.timeLeft - spec.penalty);
-          this.broadcast({ t: "grabbed", id: it.id, by: id, kind: it.kind, gained: 0,
-                           score: p.score, combo: 0, bonus: 0,
-                           x: Math.round(bx), y: Math.round(by),
-                           time: Math.ceil(this.timeLeft) });
+          this.broadcast({
+            t: "grabbed", id: it.id, by: id, kind: it.kind, gained: 0,
+            score: p.score, combo: 0, bonus: 0,
+            teams: this.teamScores(),
+            x: Math.round(bx), y: Math.round(by), time: Math.ceil(this.timeLeft),
+          });
           break;
         }
+
         p.combo++;
         const mult   = Math.min(2, 1 + (p.combo - 1) * 0.1) * (this.fever ? FEVER_MULT : 1);
         const gained = Math.round(spec.score * mult);
         p.score += gained;
         let add = 0;
-        if (!this.fever) {                           // FEVER 中不再加时，和单机同一条规则
+        if (!this.fever) {
           add = Math.min(timeBonus(spec.score), bonusCap(this.roundTime) - this.bonusGiven);
-          if (add > 0) { this.bonusGiven += add; this.timeLeft = Math.min(99, this.timeLeft + add); }
+          if (add > 0) {
+            this.bonusGiven += add;
+            this.timeLeft = Math.min(cap, this.timeLeft + add);
+          }
         }
-        this.broadcast({ t: "grabbed", id: it.id, by: id, kind: it.kind, gained,
-                         score: p.score, combo: p.combo, bonus: add,
-                         x: Math.round(bx), y: Math.round(by),
-                         time: Math.ceil(this.timeLeft) });
+        this.broadcast({
+          t: "grabbed", id: it.id, by: id, kind: it.kind, gained,
+          score: p.score, combo: p.combo, bonus: add,
+          teams: this.teamScores(),
+          x: Math.round(bx), y: Math.round(by), time: Math.ceil(this.timeLeft),
+        });
         break;
       }
 
-      case "miss":                                   // 空钩，连击清零
+      case "miss":
+        if (p.spec || !this.checkRate(p, "miss", 1000, 6)) return;
         p.combo = 0;
+        p.castChain = 0;
         break;
     }
   }
 
-  // ───────────────────────── 一局 ─────────────────────────
-  startRound(dur, coop = false) {
+  startRound(dur, coop = false, mode = null, reqMap = null) {
     this.roundTime = DURATIONS.includes(+dur) ? +dur : GAME_TIME;
-    this.scene = pickScene();
-    this.map   = pickMap();
-    this.coop = !!coop;
-    const fishers = Math.max(1, this.playerList().length);
-    // 目标分按人头和局时缩放，人多不能白送
+    this.mode = (mode === "ffa" || mode === "coop" || mode === "team") ? mode : (coop ? "coop" : "ffa");
+    this.coop = this.mode === "coop";
+    this.scene = pickWeighted(SCENE_W, "day");
+    const chosenMap = reqMap && reqMap !== "auto" && MAPS[reqMap] && MAPS[reqMap].w > 0 ? reqMap : null;
+    this.map = chosenMap || pickWeighted(MAP_W, "open");
+    const fishers = Math.max(1, this.activeFishers().length);
     this.target = this.coop ? Math.round(2600 * fishers * (this.roundTime / 60)) : 0;
+
     this.reset("playing");
-    for (const p of this.players.values()) { p.score = 0; p.combo = 0; }
-    this.broadcast({ t: "start", time: this.roundTime, dur: this.roundTime,
-                     scene: this.scene, map: this.map, coop: this.coop, target: this.target,
-                     players: this.playerList() });
-    for (let i = 0; i < 12; i++) this.spawnOne(true);   // 开局先铺一片鱼
+    for (const p of this.players.values()) {
+      p.score = 0; p.combo = 0; p.ready = false; p.castChain = 0;
+    }
+    this.broadcast({
+      t: "start", time: this.roundTime, dur: this.roundTime,
+      scene: this.scene, map: this.map, mode: this.mode,
+      coop: this.coop, target: this.target,
+      teams: this.teamScores(), players: this.playerList(),
+    });
+    for (let i = 0; i < 12; i++) this.spawnOne(true);
     this.flushSpawns();
   }
 
@@ -305,20 +499,27 @@ export class Room {
     this.state = "over";
     this.timeLeft = 0;
     this.overAt = OVER_HOLD;
-    const team = this.playerList().reduce((a, p) => a + p.score, 0);
-    this.broadcast({ t: "over", players: this.playerList(), dur: this.roundTime,
-                     coop: this.coop, target: this.target, team,
-                     win: this.coop ? team >= this.target : undefined });
+    this.readyLockUntil = Date.now() + READY_LOCK_OVER * 1000;
+    const list = this.playerList();
+    const teamSum = list.reduce((a, p) => a + p.score, 0);
+    const teams = this.teamScores();
+    const winnerTeam = this.mode === "team"
+      ? (teams.red > teams.blue ? "red" : teams.blue > teams.red ? "blue" : "draw")
+      : undefined;
+    this.broadcast({
+      t: "over", players: list, dur: this.roundTime,
+      mode: this.mode, coop: this.coop, target: this.target,
+      team: teamSum, teams, winnerTeam,
+      win: this.coop ? teamSum >= this.target : undefined,
+    });
   }
 
-  // ───────────────────────── 出鱼 ─────────────────────────
   spawnOne(scatter = false, forceKind = null) {
     if (this.items.size >= MAX_ITEMS) return null;
     let kind = forceKind;
     if (!kind) {
       const total = POOL.reduce((a, k) => a + weightOf(k, this.map), 0);
       let r = Math.random() * total;
-      kind = null;
       for (const k of POOL) { if ((r -= weightOf(k, this.map)) <= 0) { kind = k; break; } }
       if (!kind) kind = POOL.find(k => weightOf(k, this.map) > 0) || POOL[0];
     }
@@ -329,13 +530,13 @@ export class Room {
     const it = {
       id: this.nextId++,
       kind,
-      x: scatter ? rand(30, W - 30) : (dir === 1 ? -60 : W + 60),
+      x: scatter ? rand(30, BASE_W - 30) : (dir === 1 ? -60 : BASE_W + 60),
       y: spec.move === "crawl" ? FLOOR_Y - 14 : TOP + rand(spec.depth[0], spec.depth[1]) * SPAN,
       vx,
-      // 漂着不动的给固定寿命，会游的按「横穿画面要多久」算，两边同时消失
+      bornAt: Date.now(),
       life: ["coin", "drift", "rise", "crawl"].includes(spec.move)
         ? rand(13, 20)
-        : (W + 240) / Math.abs(vx) + 1,
+        : (BASE_W + 240) / Math.abs(vx) + 1,
     };
     this.items.set(it.id, it);
     (this.pending = this.pending || []).push(this.wire(it));
@@ -349,11 +550,21 @@ export class Room {
     }
   }
 
-  /** 由运行时按固定间隔调用（建议 100ms） */
   update(dt) {
+    // 清理超时断线玩家
+    const now = Date.now();
+    for (const [pid, p] of this.players) {
+      if (p.disconnectedAt && (now - p.disconnectedAt) > RECONNECT_GRACE_MS) {
+        this.leave(pid, true);
+      }
+    }
+
     if (this.state === "over") {
       this.overAt -= dt;
-      if (this.overAt <= 0) this.reset("lobby");
+      if (this.overAt <= 0) {
+        this.reset("lobby");
+        this.broadcast(this.lobbyPayload());
+      }
       return;
     }
     if (this.state !== "playing") return;
@@ -366,7 +577,7 @@ export class Room {
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnOne();
-      if (this.fever) this.spawnOne();               // 冲刺时鱼群翻倍
+      if (this.fever) this.spawnOne();
       this.spawnTimer = this.fever ? rand(0.22, 0.45) : rand(0.45, 0.9);
     }
     this.chestTimer -= dt;
@@ -375,7 +586,7 @@ export class Room {
       this.chestTimer = this.fever ? rand(4, 7) : rand(9, 15);
     }
     this.schoolTimer -= dt;
-    if (this.schoolTimer <= 0) {                      // 鱼阵：一队同深同速的小鱼
+    if (this.schoolTimer <= 0) {
       const kind = Math.random() < 0.5 ? "small" : "clown";
       const dir  = Math.random() < 0.5 ? 1 : -1;
       const n    = Math.round(rand(9, 14));
@@ -383,8 +594,13 @@ export class Room {
       const vx   = rand(38, 58) * dir;
       const gap  = rand(38, 52);
       for (let i = 0; i < n && this.items.size < MAX_ITEMS + 14; i++) {
-        const it = { id: this.nextId++, kind, x: (dir === 1 ? -40 : W + 40) - dir * i * gap,
-                     y: y + Math.sin(i * 0.9) * 12, vx, life: (W + 240) / Math.abs(vx) + 1 };
+        const it = {
+          id: this.nextId++, kind,
+          x: (dir === 1 ? -40 : BASE_W + 40) - dir * i * gap,
+          y: y + Math.sin(i * 0.9) * 12,
+          vx, bornAt: now,
+          life: (BASE_W + 240) / Math.abs(vx) + 1,
+        };
         this.items.set(it.id, it);
         (this.pending = this.pending || []).push(this.wire(it));
       }
@@ -406,12 +622,14 @@ export class Room {
     this.flushSpawns();
     if (gone.length) this.broadcast({ t: "despawn", ids: gone });
 
-    if (this.hooksDirty) {                           // 别人的钩子和船位，10Hz 广播
+    if (this.hooksDirty) {
       const h = {};
       for (const p of this.players.values()) {
-        if (p.spec) continue;                        // 观众没有钩子也没有船，别占广播
-        h[p.id] = [Math.round(p.hook.x), Math.round(p.hook.y), p.hook.st, p.hook.n,
-                   Math.round(p.hook.s != null ? p.hook.s : p.hook.x)];
+        if (p.spec || p.disconnectedAt) continue;
+        h[p.id] = [
+          Math.round(p.hook.x), Math.round(p.hook.y), p.hook.st, p.hook.n,
+          Math.round(p.hook.s != null ? p.hook.s : p.hook.x),
+        ];
       }
       this.broadcast({ t: "hooks", h });
       this.hooksDirty = false;
@@ -421,9 +639,12 @@ export class Room {
     if (this.tickAcc >= 1 || this.fever !== wasFever) {
       this.tickAcc = 0;
       const teamNow = this.coop ? this.playerList().reduce((a, p) => a + p.score, 0) : 0;
-      this.broadcast({ t: "tick", time: Math.ceil(this.timeLeft), fever: this.fever,
-                       players: this.playerList(), specs: this.specCount(),
-                       coop: this.coop, target: this.target, team: teamNow });
+      this.broadcast({
+        t: "tick", time: Math.ceil(this.timeLeft), fever: this.fever,
+        players: this.playerList(), specs: this.specCount(),
+        mode: this.mode, coop: this.coop, target: this.target,
+        team: teamNow, teams: this.teamScores(),
+      });
     }
   }
 }

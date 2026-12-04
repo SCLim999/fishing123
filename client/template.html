@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" id="html-root">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title data-i18n="title">宝藏海湾 · 钓鱼机</title>
+<style>
+/*__INLINE_CSS__*/
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <div class="title">
+    <h1 data-i18n="h1">🏴‍☠️ 宝藏海湾 · 钓鱼机</h1>
+    <span data-i18n="sub">Treasure Cove</span>
+  </div>
+
+  <div class="hud">
+    <div class="board" id="board-time"><span class="lbl" data-i18n="lbl_time">Time</span><span class="val" id="hud-time">60</span></div>
+    <div class="board"><span class="lbl" data-i18n="lbl_score">分数</span><span class="val" id="hud-score">0</span></div>
+    <div class="board"><span class="lbl" data-i18n="lbl_best">Best</span><span class="val" id="hud-best">0</span></div>
+    <button class="icon-btn" id="btn-lang" title="切换语言">中/EN</button>
+    <button class="icon-btn" id="btn-music" title="背景音乐开关">🎵</button>
+    <button class="icon-btn" id="btn-sound" title="音效开关">🔊</button>
+    <button class="icon-btn" id="btn-full" title="全屏（F）">⛶</button>
+    <button class="icon-btn" id="btn-lock" title="锁屏">🔒</button>
+  </div>
+
+  <div class="stage" id="stage">
+    <canvas id="game" width="600" height="980"></canvas>
+
+    <!-- 联机屏幕快捷按钮 -->
+    <div class="qbar hidden" id="qbar">
+      <button type="button" data-e="0">👍</button>
+      <button type="button" data-e="1">😂</button>
+      <button type="button" data-e="2">🎣</button>
+      <button type="button" data-e="3">😱</button>
+      <button type="button" class="ram" id="qbar-ram" title="撞船（R）">💥</button>
+      <button type="button" id="qbar-leave" title="离开房间">🚪</button>
+    </div>
+
+    <!-- 锁屏（可选） -->
+    <div id="lock" class="hidden">
+      <div class="lk-ico">🔒</div>
+      <div class="lk-title" data-i18n="lock_title">已锁屏</div>
+      <div class="lk-sub" data-i18n="lock_sub">输入密码继续钓鱼</div>
+      <div class="lk-row">
+        <input id="lock-pw" type="password" data-ph="lock_ph" autocomplete="off"
+               autocapitalize="off" spellcheck="false" inputmode="text">
+        <button class="mp-btn" id="lock-go" data-i18n="lock_btn">解锁</button>
+      </div>
+      <div class="lk-bad" id="lock-bad"></div>
+    </div>
+
+    <!-- 主菜单 -->
+    <div class="overlay" id="overlay-menu">
+      <div class="banner" data-i18n="banner_start">点一下就开钓！</div>
+
+      <div class="cap-bar">
+        <div class="cap-id">
+          <span class="lv-badge" id="cap-lv">Lv.1</span>
+          <span id="cap-title">见习水手</span>
+        </div>
+        <div class="xp-wrap"><div class="xp-fill" id="cap-xp-fill"></div></div>
+        <div class="cap-meta">
+          <span>🪙 <b id="cap-coins">0</b></span>
+          <span>🗺 <b id="cap-shards">0/5</b></span>
+        </div>
+      </div>
+
+      <div class="event-pill hidden" id="event-pill"></div>
+
+      <div class="menu-tabs" id="menu-tabs">
+        <button class="on" data-mtab="play" data-i18n="tab_play">🎣 出海</button>
+        <button data-mtab="yard" data-i18n="tab_yard">🛠 造船厂</button>
+        <button data-mtab="dex" data-i18n="tab_dex">📖 图鉴</button>
+        <button data-mtab="prof" data-i18n="tab_prof">🧭 档案</button>
+      </div>
+
+      <!-- 出海页 -->
+      <div class="pane" id="mpane-play">
+        <p data-i18n="how"></p>
+        <div class="seg" id="seg-dur"><span data-i18n="seg_dur">局时</span>
+          <button data-d="30">30s</button><button data-d="60">60s</button><button data-d="120">120s</button>
+          <button id="btn-daily" data-i18n="daily_btn">每日挑战</button>
+          <button id="btn-weekly" data-i18n="weekly_btn">每周挑战</button>
+        </div>
+        <div class="mp-note" id="daily-note" style="display:none"></div>
+        <div class="map-sel">
+          <span data-i18n="map_select">海域</span>
+          <select id="solo-map"></select>
+        </div>
+        <div class="shard-row">
+          <span data-i18n="shard_label">藏宝图</span>
+          <span class="pips" id="shard-pips"></span>
+          <span id="shard-note" style="opacity:.75"></span>
+        </div>
+        <button class="cta super" id="btn-super" style="display:none" data-i18n="super_btn">🗺 进入 SUPER FEVER</button>
+        <button class="cta" id="btn-start" data-i18n="btn_start">单人开钓</button>
+        <div class="rank" id="menu-rank"></div>
+
+        <div class="mp" id="mp-panel">
+          <div class="mp-row">
+            <input id="mp-room" data-ph="ph_room" maxlength="12" autocomplete="off">
+            <button class="mp-btn" id="btn-online" data-i18n="btn_online">联机开钓</button>
+          </div>
+          <div class="mp-row">
+            <input id="mp-name" data-ph="ph_name" maxlength="12" autocomplete="off">
+            <input id="mp-url" data-ph="ph_url" autocomplete="off">
+          </div>
+          <label class="mp-check"><input type="checkbox" id="mp-spec"><span data-i18n="spec_label">观战模式（只看不钓）</span></label>
+          <label class="mp-check"><input type="checkbox" id="mp-coop"><span data-i18n="coop_label">合作模式（全队共用目标分）</span></label>
+          <div class="mp-note" id="mp-note" data-i18n="mp_note"></div>
+        </div>
+      </div>
+
+      <!-- 造船厂页 -->
+      <div class="pane hidden" id="mpane-yard">
+        <div class="yard" id="yard">
+          <div class="yard-head">
+            <span data-i18n="yard_coins">金币</span> <b id="yard-coins">0</b>
+            <span style="opacity:.7" data-i18n="yard_rate"></span>
+          </div>
+          <div id="yard-list"></div>
+          <div class="yard-note" data-i18n="yard_note"></div>
+        </div>
+      </div>
+
+      <!-- 图鉴与成就页 -->
+      <div class="pane hidden" id="mpane-dex">
+        <div class="dex-head"><span data-i18n="dex_label">图鉴</span> <b id="dex-count">0 / 35</b>　<span id="achv-head"></span></div>
+        <div class="dex-filters" id="dex-filters">
+          <button class="on" data-df="all" data-i18n="dex_all_f">全部</button>
+          <button data-df="got" data-i18n="dex_got_f">已解锁</button>
+          <button data-df="miss" data-i18n="dex_miss_f">未发现</button>
+          <button data-df="rare" data-i18n="dex_rare_f">稀有 / 宝藏</button>
+        </div>
+        <div class="dex-grid" id="dex-grid"></div>
+        <div class="dex-detail hidden" id="dex-detail"></div>
+        <div class="achv-grid" id="achv-grid"></div>
+      </div>
+
+      <!-- 档案、皮肤、战绩与云端存档页 -->
+      <div class="pane hidden" id="mpane-prof">
+        <div class="prof-box">
+          <div class="prof-card">
+            <div id="prof-summary"></div>
+            <div style="margin-top:6px;font-weight:800" data-i18n="prof_skins">船只涂装</div>
+            <div class="skin-row" id="skin-row"></div>
+          </div>
+          <div class="prof-card">
+            <div style="font-weight:800;margin-bottom:4px" data-i18n="cloud_title">云端存档 & 周榜</div>
+            <div class="mp-row">
+              <button class="mp-btn" id="btn-cloud-sync" data-i18n="cloud_sync">立即同步</button>
+              <input id="cloud-code-in" data-ph="cloud_ph" autocomplete="off">
+              <button class="mp-btn ghost" id="btn-cloud-rec" data-i18n="cloud_rec">恢复</button>
+            </div>
+            <div class="mp-note" id="cloud-status" style="margin-top:4px"></div>
+            <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="mp-btn ghost" id="btn-lb" data-i18n="lb_btn">🏆 查看本周挑战榜</button>
+              <label class="mp-check"><input type="checkbox" id="chk-lock"><span data-i18n="lock_toggle">开启会话锁屏</span></label>
+            </div>
+            <div class="rank hidden" id="weekly-lb" style="margin-top:6px"></div>
+          </div>
+          <div class="prof-card">
+            <div style="font-weight:800;margin-bottom:4px" data-i18n="prof_history">最近战绩</div>
+            <div class="hist-list" id="hist-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 联机大厅等待舱 -->
+    <div class="overlay hidden" id="overlay-lobby">
+      <div class="banner" id="lobby-title">联机船坞</div>
+      <div class="lobby-box">
+        <div class="row-btns">
+          <span class="mp-note" id="lobby-room-info"></span>
+          <button class="mp-btn ghost" id="btn-copy-invite" data-i18n="lobby_copy">复制邀请链接</button>
+        </div>
+        <div class="seg small" id="lobby-mode-seg">
+          <button data-mode="ffa" data-i18n="mode_ffa">自由抢鱼</button>
+          <button data-mode="coop" data-i18n="mode_coop">合作目标</button>
+          <button data-mode="team" data-i18n="mode_team">红蓝对战</button>
+        </div>
+        <div class="row-btns" id="lobby-cfg-row">
+          <div class="seg small" id="lobby-dur-seg">
+            <button data-ld="30">30s</button><button data-ld="60">60s</button><button data-ld="120">120s</button>
+          </div>
+          <select id="lobby-map" style="background:#071b2d;color:var(--ink);border:1px solid #8a5000;border-radius:7px;padding:4px 8px;font-size:.78rem"></select>
+        </div>
+        <div class="row-btns hidden" id="lobby-team-pick">
+          <button class="mp-btn" id="btn-team-red" style="background:linear-gradient(180deg,#ff8b7d,#d9433a);color:#fff" data-i18n="team_red">加入红队</button>
+          <button class="mp-btn" id="btn-team-blue" style="background:linear-gradient(180deg,#7fd3ff,#2b8fd0);color:#04212f" data-i18n="team_blue">加入蓝队</button>
+        </div>
+        <div class="lobby-roster" id="lobby-roster"></div>
+        <div class="row-btns">
+          <button class="cta" id="btn-lobby-ready" data-i18n="lobby_ready">准备出航</button>
+          <button class="mp-btn" id="btn-lobby-launch" style="display:none" data-i18n="lobby_launch">立即开局</button>
+          <button class="mp-btn ghost" id="btn-lobby-leave" data-i18n="lobby_leave">退出房间</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 结算页 -->
+    <div class="overlay hidden" id="overlay-over">
+      <div class="banner" data-i18n="banner_got">YOU GOT</div>
+      <div class="big" id="over-score">0</div>
+      <div class="tabs" id="over-tabs">
+        <button class="on" data-pane="sum" data-i18n="tab_sum">战果</button>
+        <button data-pane="fish" data-i18n="tab_fish">钓到的鱼</button>
+        <button data-pane="yard" data-i18n="tab_yard">🛠 造船厂</button>
+      </div>
+      <div class="pane" id="pane-sum">
+        <div class="price" id="over-players" style="display:none"></div>
+        <div class="price" id="over-table"></div>
+        <p id="over-miss"></p>
+        <p id="over-achv"></p>
+        <p id="over-coins"></p>
+        <p id="over-xp"></p>
+        <div class="upsell" id="over-upsell"></div>
+        <p id="over-dex"></p>
+        <p id="over-best"></p>
+        <div class="rank" id="over-rank"></div>
+      </div>
+      <div class="pane hidden" id="pane-fish">
+        <div class="fish-list" id="fish-list"></div>
+      </div>
+      <div class="pane hidden" id="pane-yard">
+        <div class="yard" style="display:flex">
+          <div class="yard-head">
+            <span data-i18n="yard_coins">金币</span> <b id="over-yard-coins">0</b>
+            <span style="opacity:.7" data-i18n="yard_rate"></span>
+          </div>
+          <div id="over-yard-list"></div>
+          <div class="yard-note" data-i18n="yard_note"></div>
+        </div>
+      </div>
+      <div class="row-btns">
+        <button class="share" id="btn-share" data-i18n="btn_share">复制 / 分享成绩</button>
+        <button class="share" id="btn-card" data-i18n="btn_card">保存成绩图</button>
+      </div>
+      <div class="row-btns">
+        <button class="cta" id="btn-again" data-i18n="btn_again">再钓一次</button>
+        <button class="mp-btn ghost" id="btn-over-menu" data-i18n="btn_menu">返回船坞</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="tip"><span data-i18n="tip1"></span><br><span data-i18n="tip2"></span><br><span data-i18n="tip3"></span>　·　<span data-i18n="emote_tip"></span></p>
+</div>
+
+<script>
+(() => {
+  "use strict";
+/*__INLINE_JS__*/
+})();
+</script>
+</body>
+</html>
